@@ -36,7 +36,7 @@ public class QuizJudgmentTest {
         assertEquals(Arrays.asList("A"),QuizHintText.solve("题干不同陈述","本题判断：正确。",doc(false),false));
     }
     @Test public void unrelatedHintDoesNotImplyFalse(){assertTrue(QuizHintText.solve(QuizHintText.template(STATEMENT),"本题涉及金融市场的许多不同概念。",doc(false),false).isEmpty());}
-    @Test public void changedNegationDoesNotGuess(){assertTrue(QuizHintText.solve(QuizHintText.template(STATEMENT),STATEMENT.replace("称为","不能称为"),doc(false),false).isEmpty());}
+    @Test public void changedNegationSelectsFalse(){assertEquals(Arrays.asList("B"),QuizHintText.solve(QuizHintText.template(STATEMENT),STATEMENT.replace("称为","不能称为"),doc(false),false));}
     @Test public void quotedStatementFollowedByRejectionDoesNotSelectCorrect(){
         assertTrue(QuizHintText.solve(QuizHintText.template(STATEMENT),STATEMENT+"这种表述不成立。",doc(false),false).isEmpty());
     }
@@ -44,7 +44,7 @@ public class QuizJudgmentTest {
         assertTrue(QuizHintText.solve(QuizHintText.template(STATEMENT),"参考答案：正确。答案：错误。",doc(false),false).isEmpty());
     }
     @Test public void decimalDifferenceIsNotErased(){
-        assertTrue(QuizHintText.solve(QuizHintText.template("本次测量的长度结果为1.5厘米"),"本次测量的长度结果为15厘米",doc(false),false).isEmpty());
+        assertEquals(Arrays.asList("B"),QuizHintText.solve(QuizHintText.template("本次测量的长度结果为1.5厘米"),"本次测量的长度结果为15厘米",doc(false),false));
         assertEquals(Arrays.asList("A"),QuizHintText.solve(QuizHintText.template("本次测量的长度结果为1.5厘米"),"本次测量的长度结果为1.5厘米",doc(false),false));
     }
     @Test public void punctuationAndTrailingAnswerSlotAreTolerated(){
@@ -52,4 +52,11 @@ public class QuizJudgmentTest {
     }
     @Test public void standaloneVerdictIsAccepted(){assertEquals(Arrays.asList("B"),QuizHintText.solve("题干的陈述","错误。",doc(false),false));}
     @Test public void shortCompleteStatementIsAccepted(){assertEquals(Arrays.asList("A"),QuizHintText.solve("地球绕太阳转","地球绕太阳转。",doc(false),false));}
+    @Test public void citationDoesNotReverseVerdictButChangedYearDoes(){
+        assertEquals(Arrays.asList("A"),QuizHintText.solve("该制度于2019年开始实施","根据《条例》第十二条，该制度于2019年开始实施。",doc(false),false));
+        assertEquals(Arrays.asList("B"),QuizHintText.solve("该制度于2019年开始实施","根据《条例》第十二条，该制度于2020年开始实施。",doc(false),false));
+    }
+    @Test public void wrappedOcrSentenceCanContradictTheStem(){
+        assertEquals(Arrays.asList("B"),QuizHintText.solve("企业应当承担相应的法律责任","企业不应当承担\n相应的法律责任。",doc(false),false));
+    }
 }

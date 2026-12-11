@@ -160,9 +160,11 @@ public final class PermissionGuideActivity extends Activity {
     }
 
     private void openSystemSettings(int section) {
-        Intent intent = section == 0
-                ? new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()))
-                : new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+        if (section != 0) {
+            AccessibilityGrant.openAccessibilitySettingsDirect(this);
+            return;
+        }
+        Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()));
         try { startActivity(intent); }
         catch (ActivityNotFoundException error) { Toast.makeText(this, "无法打开此入口，请按图示手动进入系统设置", Toast.LENGTH_LONG).show(); }
     }

@@ -10,6 +10,10 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.os.PowerManager;
+import android.content.ActivityNotFoundException;
+import android.net.Uri;
+import android.provider.Settings;
 import android.view.DragEvent;
 import android.view.Gravity;
 import android.view.View;
@@ -56,12 +60,16 @@ public final class MainActivity extends Activity {
     private Button primary,stop;
     private String page="tasks",cardState="",latestProgress="";
     private boolean emptyLog=true;
-    private boolean permissionGuideChecked;
+    private boolean connectionTimedOut;
+    private final Runnable recheckConnection = () -> {
+        connectionTimedOut = AutoService.instance == null && AccessibilityGrant.enabled(this);
+        updateState();
+    };
 
-    @Override public void onCreate(Bundle state){super.onCreate(state);prefs=getSharedPreferences("ui_v1",MODE_PRIVATE);loadOrder();reloadSummary();if(state!=null){page=state.getString("page","tasks");permissionGuideChecked=state.getBoolean("permission_guide_checked",true);}build();}
-    @Override protected void onSaveInstanceState(Bundle out){out.putString("page",page);out.putBoolean("permission_guide_checked",permissionGuideChecked);super.onSaveInstanceState(out);}
-    @Override protected void onResume(){super.onResume();visible=new WeakReference<>(this);reloadLog();reloadSummary();updateState();checkPermissionGuide();}
-    @Override protected void onPause(){if(visible.get()==this)visible.clear();super.onPause();}
+    @Override public void onCreate(Bundle state){super.onCreate(state);prefs=getSharedPreferences("ui_v1",MODE_PRIVATE);loadOrder();reloadSummary();if(state!=null){page=state.getString("page","tasks");}build();}
+    @Override protected void onSaveInstanceState(Bundle out){out.putString("page",page);super.onSaveInstanceState(out);}
+    @Override protected void onResume(){super.onResume();visible=new WeakReference<>(this);reloadLog();reloadSummary();checkPermissionGuide();updateState();}
+    @Override protected void onPause(){setupBanner.removeCallbacks(recheckConnection);if(visible.get()==this)visible.clear();super.onPause();}
     private int dp(float value){return Math.round(value*getResources().getDisplayMetrics().density);}
     private LinearLayout column(){LinearLayout v=new LinearLayout(this);v.setOrientation(LinearLayout.VERTICAL);return v;}
     private LinearLayout row(){LinearLayout v=new LinearLayout(this);v.setGravity(Gravity.CENTER_VERTICAL);return v;}
@@ -95,7 +103,7 @@ public final class MainActivity extends Activity {
         hero.addView(text("TODAY  /  今日计划",11,0xFFAACDBF,true));space(hero,9);LinearLayout heroRow=row();hero.addView(heroRow,lp(-1,-2));LinearLayout heroCopy=column();heroRow.addView(heroCopy,new LinearLayout.LayoutParams(0,-2,1));
         heroTitle=text("准备好，就开始",21,WHITE,true);heroCopy.addView(heroTitle);heroCaption=text("任务按你的顺序，依次完成",12,0xFFC8DED4,false);heroCaption.setPadding(0,dp(6),0,0);heroCopy.addView(heroCaption);heroCount=text("05",38,WHITE,true);heroCount.setPadding(dp(14),0,0,0);heroRow.addView(heroCount);
         space(hero,16);progressBar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progressBar.setMax(100);progressBar.setProgressTintList(ColorStateList.valueOf(0xFF91D5B7));progressBar.setProgressBackgroundTintList(ColorStateList.valueOf(0xFF3E6F5D));hero.addView(progressBar,lp(-1,4));
-        setupBanner=row();setupBanner.setPadding(dp(16),dp(14),dp(16),dp(14));setupBanner.setBackground(shape(0xFFFFF5DF,20));LinearLayout.LayoutParams bp=lp(-1,-2);bp.topMargin=dp(14);body.addView(setupBanner,bp);LinearLayout setupText=column();setupBanner.addView(setupText,new LinearLayout.LayoutParams(0,-2,1));setupTitle=text("还差一步，开启无障碍",14,0xFF755C28,true);setupCaption=text("用于识别页面和执行所选任务",11,0xFF97804D,false);setupText.addView(setupTitle);setupText.addView(setupCaption);setupAction=text("查看步骤  ›",13,0xFF755C28,true);setupBanner.addView(setupAction);setupBanner.setOnClickListener(v->permissionGuide(false));
+        setupBanner=row();setupBanner.setPadding(dp(16),dp(14),dp(16),dp(14));setupBanner.setBackground(shape(0xFFFFF5DF,20));LinearLayout.LayoutParams bp=lp(-1,-2);bp.topMargin=dp(14);body.addView(setupBanner,bp);LinearLayout setupText=column();setupBanner.addView(setupText,new LinearLayout.LayoutParams(0,-2,1));setupTitle=text("还差一步，开启无障碍",14,0xFF755C28,true);setupCaption=text("用于识别页面和执行所选任务",11,0xFF97804D,false);setupText.addView(setupTitle);setupText.addView(setupCaption);setupAction=text("图文指南  ›",13,0xFF755C28,true);setupBanner.addView(setupAction);setupAction.setOnClickListener(v->permissionGuide(false));setupBanner.setOnClickListener(v->AccessibilityGrant.openAccessibilitySettingsDirect(this));
         resultSummary=text("",13,INK,false);resultSummary.setPadding(dp(18),dp(16),dp(18),dp(16));resultSummary.setBackground(shape(WHITE,20));LinearLayout.LayoutParams resultP=lp(-1,-2);resultP.topMargin=dp(14);body.addView(resultSummary,resultP);
         space(body,22);LinearLayout section=row();body.addView(section,lp(-1,-2));section.addView(text("任务清单",18,INK,true),new LinearLayout.LayoutParams(0,-2,1));selectionLabel=text("已选 5 项",12,ACCENT,true);section.addView(selectionLabel);TextView instruction=text("长按手柄调整顺序；补充积分固定在队尾",11,MUTED,false);instruction.setPadding(0,dp(6),0,dp(14));body.addView(instruction);cards=column();body.addView(cards);renderCards();TextView foot=text("每项执行前后核验积分，结束后自动返回此页。",11,MUTED,false);foot.setPadding(dp(4),dp(7),dp(4),dp(10));body.addView(foot);
     }
@@ -131,13 +139,13 @@ public final class MainActivity extends Activity {
         }
     }
     private void primaryAction(){
-        AutoService s=AutoService.instance;if(s==null){permissionGuide(false);return;}
+        AutoService s=AutoService.instance;if(s==null){AccessibilityGrant.openAccessibilitySettingsDirect(this);return;}
         if(s.running()){boolean resuming=s.paused();s.pauseRun();if(resuming){Intent launch=getPackageManager().getLaunchIntentForPackage("cn.xuexi.android");if(launch!=null){launch.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);startActivity(launch);}}updateState();return;}
         List<String> tasks=new ArrayList<>();for(String id:order)if(Boolean.TRUE.equals(selected.get(id)))tasks.add(id);if(tasks.isEmpty()){toast("请先选择任务");return;}log.setText("");emptyLog=true;if(!s.startRun(tasks,prefs.getBoolean("continue",true)))toast("已有任务在执行");updateState();
     }
     private void updateState(){
         if(primary==null)return;AutoService s=AutoService.instance;boolean connected=s!=null,busy=connected&&s.running(),paused=busy&&s.paused();Map<String,String> states=connected?s.taskStatusSnapshot():new LinkedHashMap<>();int finished=0;for(String value:states.values())if(!value.equals("waiting")&&!value.equals("running"))finished++;int total=busy?states.size():selectionCount();
-        boolean granted=connected||AccessibilityGrant.enabled(this);connection.setText(!connected?(granted?"等待连接":"待授权"):busy?(paused?"已暂停":"执行中"):"已就绪");setupBanner.setVisibility(connected?View.GONE:View.VISIBLE);setupTitle.setText(granted?"无障碍已开启，等待服务连接":"还差一步，开启无障碍");setupCaption.setText(granted?"若长时间未连接，可按图示检查系统开关":"查看三步图文说明，按系统提示开启");selectionLabel.setText("已选 "+selectionCount()+" 项");heroCount.setText(busy?finished+"/"+total:String.format(Locale.ROOT,"%02d",total));latestProgress=connected?s.latestProgress():latestProgress;heroTitle.setText(busy?(paused?"暂停一下，随时继续":"正在按计划执行"):"准备好，就开始");heroCaption.setText(busy?(paused?"继续后会重新确认页面":latestProgress):"已选 "+total+" 项任务 · 按顺序执行");progressBar.setProgress(busy&&total>0?finished*100/total:0);
+        boolean granted=connected||AccessibilityGrant.enabled(this);connection.setText(!connected?(granted?"等待连接":"待授权"):busy?(paused?"已暂停":"执行中"):"已就绪");setupBanner.setVisibility(connected?View.GONE:View.VISIBLE);setupTitle.setText(granted?(connectionTimedOut?"服务未响应":"无障碍已开启，等待服务连接"):"还差一步，开启无障碍");setupCaption.setText(granted?(connectionTimedOut?"点击关闭后重开一次开关":"正在等待系统连接服务"):"点击前往系统无障碍设置");selectionLabel.setText("已选 "+selectionCount()+" 项");heroCount.setText(busy?finished+"/"+total:String.format(Locale.ROOT,"%02d",total));latestProgress=connected?s.latestProgress():latestProgress;heroTitle.setText(busy?(paused?"暂停一下，随时继续":"正在按计划执行"):"准备好，就开始");heroCaption.setText(busy?(paused?"继续后会重新确认页面":latestProgress):"已选 "+total+" 项任务 · 按顺序执行");progressBar.setProgress(busy&&total>0?finished*100/total:0);
         dockSummary.setText(busy?(paused?"已暂停 · 点击继续返回学习强国":latestProgress):"已选 "+total+" 项，按清单顺序执行");logStatus.setText(latestProgress.isEmpty()?"等待任务开始":latestProgress);primary.setText(busy?(paused?"继续执行  →":"暂停执行"):"开始执行  →");if(!busy&&!summaryDetails.isEmpty()){heroTitle.setText(summaryVerified?"本次获得积分":"本次已核验积分");heroCount.setText("+"+summaryGain);heroCaption.setText(summaryVerified?"已根据执行前后积分核算":"部分项目未核验，收益尚不完整");dockSummary.setText("上次获得 "+summaryGain+" 分 · 已选 "+total+" 项");}
         resultSummary.setText(summaryDetails);resultSummary.setVisibility(!busy&&!summaryDetails.isEmpty()?View.VISIBLE:View.GONE);
         primary.setEnabled(connected&&(busy||total>0));primary.setAlpha(primary.isEnabled()?1:.45f);stop.setVisibility(busy?View.VISIBLE:View.GONE);String next=busy+states.toString();if(!next.equals(cardState)){cardState=next;renderCards();}
@@ -145,17 +153,36 @@ public final class MainActivity extends Activity {
     private void settings(){
         LinearLayout panel=column();panel.setPadding(dp(24),dp(24),dp(24),dp(14));panel.addView(text("运行设置",23,INK,true));space(panel,16);
         LinearLayout help=column();help.setPadding(dp(16),dp(16),dp(16),dp(16));help.setBackground(shape(SOFT,20));panel.addView(help,lp(-1,-2));help.addView(text("权限设置指南",17,INK,true));space(help,6);help.addView(text("示例为小米型号手机",12,ACCENT,true));space(help,12);help.addView(text("首次授权\n1. 应用信息 → 权限管理\n2. 点击右上角三个点\n3. 允许应用获取权限 / 允许受限设置",12,MUTED,false));space(help,8);Button initialHelp=button("查看首次授权图示  ›",WHITE,ACCENT);help.addView(initialHelp,lp(-1,48));space(help,14);help.addView(text("开启无障碍\n1. 辅助功能 → 已下载的应用\n2. 每日学习助手 · 屏幕操作\n3. 打开“使用”开关，确认后返回助手",12,MUTED,false));space(help,8);Button access=button("查看无障碍图示  ›",WHITE,ACCENT);help.addView(access,lp(-1,48));space(panel,18);
-        Switch keepGoing=new Switch(this);keepGoing.setText("未完成时继续下一项");keepGoing.setTextColor(INK);keepGoing.setTextSize(14);keepGoing.setChecked(prefs.getBoolean("continue",true));keepGoing.setEnabled(!running());keepGoing.setPadding(0,dp(8),0,dp(8));panel.addView(keepGoing);keepGoing.setOnCheckedChangeListener((v,checked)->prefs.edit().putBoolean("continue",checked).apply());space(panel,14);panel.addView(text("阅读 / 视听固定为 6 × 60 秒。\n订阅点击每日最多两次，失败也保留次数。",12,MUTED,false));space(panel,16);panel.addView(text(getString(R.string.app_name)+"  "+BuildConfig.VERSION_NAME,11,MUTED,false));ScrollView settingsScroll=new ScrollView(this);settingsScroll.setFillViewport(false);settingsScroll.addView(panel);AlertDialog dialog=new AlertDialog.Builder(this).setView(settingsScroll).setPositiveButton("完成",(d,w)->{}).create();initialHelp.setOnClickListener(v->{dialog.dismiss();permissionGuide(true);});access.setOnClickListener(v->{dialog.dismiss();permissionGuide(false);});dialog.show();if(dialog.getWindow()!=null){dialog.getWindow().setBackgroundDrawable(shape(WHITE,26));dialog.getWindow().setLayout(-1,Math.round(getResources().getDisplayMetrics().heightPixels*.82f));}
+        PowerManager power = getSystemService(PowerManager.class);
+        boolean exempt = power != null && power.isIgnoringBatteryOptimizations(getPackageName());
+        Button battery = button(exempt ? "已允许忽略电池优化" : "允许后台运行 · 忽略电池优化", SOFT, ACCENT);
+        panel.addView(battery, lp(-1,48));
+        battery.setEnabled(!exempt);
+        space(panel,12);
+        Switch keepGoing=new Switch(this);keepGoing.setText("未完成时继续下一项");keepGoing.setTextColor(INK);keepGoing.setTextSize(14);keepGoing.setChecked(prefs.getBoolean("continue",true));keepGoing.setEnabled(!running());keepGoing.setPadding(0,dp(8),0,dp(8));panel.addView(keepGoing);keepGoing.setOnCheckedChangeListener((v,checked)->prefs.edit().putBoolean("continue",checked).apply());space(panel,14);panel.addView(text("阅读 / 视听固定为 6 × 60 秒。\n订阅点击每日最多两次，失败也保留次数。",12,MUTED,false));space(panel,16);panel.addView(text(getString(R.string.app_name)+"  "+BuildConfig.VERSION_NAME,11,MUTED,false));ScrollView settingsScroll=new ScrollView(this);settingsScroll.setFillViewport(false);settingsScroll.addView(panel);AlertDialog dialog=new AlertDialog.Builder(this).setView(settingsScroll).setPositiveButton("完成",(d,w)->{}).create();battery.setOnClickListener(v->{dialog.dismiss();requestBatteryExemption();});initialHelp.setOnClickListener(v->{dialog.dismiss();permissionGuide(true);});access.setOnClickListener(v->{dialog.dismiss();permissionGuide(false);});dialog.show();if(dialog.getWindow()!=null){dialog.getWindow().setBackgroundDrawable(shape(WHITE,26));dialog.getWindow().setLayout(-1,Math.round(getResources().getDisplayMetrics().heightPixels*.82f));}
     }
-    private void checkPermissionGuide(){
-        if(permissionGuideChecked)return;permissionGuideChecked=true;
-        if(running()||getIntent().getBooleanExtra("show_results",false))return;
-        if(!prefs.getBoolean("permission_guide_seen_v1",false))permissionGuide(true);
-        else if(!AccessibilityGrant.enabled(this))permissionGuide(false);
+    private void requestBatteryExemption() {
+        Intent request = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:" + getPackageName()));
+        try {
+            startActivity(request);
+        } catch (ActivityNotFoundException | SecurityException ignored) {
+            try {
+                startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            } catch (ActivityNotFoundException | SecurityException unavailable) {
+                toast("请在系统电池设置中允许助手后台运行");
+            }
+        }
+    }
+    private void checkPermissionGuide() {
+        connectionTimedOut = false;
+        setupBanner.removeCallbacks(recheckConnection);
+        if (AutoService.instance == null && AccessibilityGrant.enabled(this)) {
+            setupBanner.postDelayed(recheckConnection, 1500);
+        }
     }
     private void permissionGuide(boolean initial){
         startActivity(new Intent(this,PermissionGuideActivity.class).putExtra(PermissionGuideActivity.EXTRA_INITIAL,initial));
-        if(initial)prefs.edit().putBoolean("permission_guide_seen_v1",true).apply();
     }
     @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);if(intent.getBooleanExtra("show_results",false)){reloadSummary();showPage("tasks");updateState();taskPage.post(()->taskPage.smoothScrollTo(0,0));}}
     private void reloadSummary(){

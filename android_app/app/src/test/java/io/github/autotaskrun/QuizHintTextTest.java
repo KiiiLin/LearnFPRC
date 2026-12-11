@@ -56,9 +56,9 @@ public class QuizHintTextTest {
     @Test public void matchingOptionsElsewhereIsNotEnough(){
         assertTrue(QuizHintText.solve(QuizHintText.template(STEM),"资料中提到党的纪律检查机关和党的工作机关",document(),true).isEmpty());
     }
-    @Test public void blankCountMustMatchOptionCount(){
+    @Test public void multipleChoiceCanSelectMoreOptionsThanBlanks(){
         String stem=QuizHintText.template("领导支持和监督____、____、党的基层组织落实责任");
-        assertTrue(QuizHintText.solve(stem,"领导支持和监督党的纪律检查机关党的工作机关党委直属事业单位党的基层组织落实责任",document(),true).isEmpty());
+        assertEquals(Arrays.asList("ABC"),QuizHintText.solve(stem,"领导支持和监督党的纪律检查机关党的工作机关党委直属事业单位党的基层组织落实责任",document(),true));
     }
     @Test public void singleChoiceUsesContextNotEveryMentionedDistractor(){
         String stem=QuizHintText.template("代表性的歌曲是____这首歌广为流传");
@@ -107,8 +107,8 @@ public class QuizHintTextTest {
         String stem=QuizHintText.template("代表性的歌曲是____这首歌广为流传");
         assertTrue(QuizHintText.solve(stem,"代表性的歌曲是甲这首歌广为流传。代表性的歌曲是乙这首歌广为流传",null,false).isEmpty());
     }
-    @Test public void missingAnchorIsRejected(){
-        assertTrue(QuizHintText.solve(QuizHintText.template("____广为流传"),"南泥湾广为流传",null,false).isEmpty());
+    @Test public void leadingBlankWithRightAnchor(){
+        assertEquals(Arrays.asList("南泥湾"),QuizHintText.solve(QuizHintText.template("____广为流传"),"例如，南泥湾广为流传",null,false));
     }
     @Test public void unrecognizedWordsInsideAnswerAreRejected(){
         String stem=QuizHintText.template("本题所选答案____这里是后文内容");
@@ -141,5 +141,43 @@ public class QuizHintTextTest {
     }
     @Test public void inputPreparationKeepsExistingQuotedChineseAnswerBehavior(){
         assertEquals("南泥湾",QuizHintText.inputValue("《南泥湾》"));assertEquals("民族区域自治",QuizHintText.inputValue("民族区域自治"));
+    }
+    @Test public void highlightedAnswerPrecedesExplicitOcrAndHandlesTwoErrors(){
+        QuizDocument d=small("国家重点文物保护单位","公共文化服务设施");
+        assertEquals(Arrays.asList("A"),QuizHintText.resolve("以下哪项正确",d,false,
+                Arrays.asList("国家重占文物保沪单位"),"正确答案：B","").answers);
+    }
+    @Test public void redFillKeepsOrderAndStripsQuotes(){
+        assertEquals(Arrays.asList("DNA","南泥湾"),QuizHintText.resolve("§§",null,false,
+                Arrays.asList("“DNA”","《南泥湾》"),"","").answers);
+    }
+    @Test public void redMultipleDoesNotNeedStemBlanks(){
+        assertEquals(Arrays.asList("AC"),QuizHintText.resolve("以下哪些正确",small("黄河","黄河口","长江"),true,
+                Arrays.asList("黄河","长江"),"","").answers);
+    }
+    @Test public void shortOptionInsideOtherWordDoesNotMatch(){
+        assertTrue(small("河","江").choose(Arrays.asList("河流"),false).isEmpty());
+    }
+    @Test public void contextToleratesOneOcrError(){
+        assertEquals(Arrays.asList("南泥湾"),QuizHintText.solve("代表性的歌曲是§广为流传","代表性的歌典是南泥湾广为流传",null,false));
+    }
+    @Test public void noBlankCoverageNeedsAWinningMargin(){
+        QuizDocument doc=small("持续完善公共文化服务","发展海洋运输","改革公共收费");
+        assertEquals(Arrays.asList("A"),QuizHintText.solve("以下说法正确的是","各地应持续完善公共文华服务。",doc,false));
+        assertTrue(QuizHintText.solve("以下说法正确的是","持续完善公共文化服务。发展海洋运输。",doc,false).isEmpty());
+    }
+    @Test public void explicitOcrBeatsWeakerNodeContext(){
+        assertEquals(Arrays.asList("B"),QuizHintText.resolve("以下哪项正确",small("发展公共交通","加强海洋保护"),
+                false,Arrays.asList(),"应当发展公共交通。","参考答案：B。").answers);
+    }
+    @Test public void stemBottomExcludesRepeatedTileBelowLongStem(){
+        List<Label> labels=Arrays.asList(n("有关部门承担",80,530,850,880),n("相应责任",80,880,850,1680),
+                n("责任",80,1900,190,2080),n("承担",200,1900,310,2080));
+        assertEquals(1680,QuizHintText.stemBottom(2712,"有关部门承担§相应责任",labels));
+    }
+    @Test public void redMultiplePreservesPunctuationInsideOptionsAndJoinsWrappedLines(){
+        QuizDocument doc=small("管理、保护和利用","加强基层公共文化服务","第三种方案");
+        assertEquals(Arrays.asList("AB"), QuizHintText.resolve("选择适用措施",doc,true,
+                Arrays.asList("管理、保护和利用","加强基层","公共文化服务"),"","").answers);
     }
 }

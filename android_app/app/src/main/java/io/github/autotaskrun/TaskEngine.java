@@ -693,11 +693,49 @@ final class TaskEngine extends Thread {
         }
         quizTop(f,original); // Restore the question number and submit control before submitting.
     }
-    private QuizHintText.Result recognizeHint(Vision.Frame popup,Vision.Line heading,List<PointsEntryLocator.Label> background,
-                                            String stem,QuizDocument document,boolean multiple)throws Exception{
-        QuizHintText.Result text=QuizHintText.resolve(stem,document,multiple,popup.h,heading.box.bottom,background,Vision.labels(popup));
-        log("提示正文识别："+text.characters+" 字；"+text.method);
-        return text;
+    private static final class HintPage {
+        Rect area;
+        String nodes, ocr;
+        List<String> red = new ArrayList<>();
+        boolean reachesBottom;
+        QuizHintText.Result resolve(String stem, QuizDocument doc, boolean multiple) {
+            return QuizHintText.resolve(stem,doc,multiple,red,nodes,ocr);
+        }
+        void append(HintPage next) {
+            nodes = joinBody(nodes,next.nodes);
+            ocr = joinBody(ocr,next.ocr);
+            int overlap = Math.min(red.size(),next.red.size());
+            while (overlap>0 && !red.subList(red.size()-overlap,red.size()).equals(next.red.subList(0,overlap))) overlap--;
+            red.addAll(next.red.subList(overlap,next.red.size()));
+        }
+        private static String joinBody(String first,String second) {
+            first = first.trim(); second = second.trim();
+            String merged = QuizDocument.merge(first,second);
+            return merged != null ? merged : first+"\n"+second;
+        }
+    }
+    private HintPage readHintPage(Vision.Frame popup,Vision.Line heading,List<PointsEntryLocator.Label> background)throws Exception{
+        HintPage page = new HintPage();
+        page.area = Vision.hintRegion(popup,heading);
+        try {
+            vision.enhance(popup,page.area);
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException unavailable) {
+            log("放大识别未完成，使用已有的弹窗文字");
+        }
+        List<PointsEntryLocator.Label> labels = new ArrayList<>();
+        for (PointsEntryLocator.Label label : Vision.labels(popup)) {
+            if (label.y()<page.area.top || label.y()>page.area.bottom || label.x()<page.area.left || label.x()>page.area.right) continue;
+            labels.add(label);
+            if (!QuizDocument.chrome(label.text) && label.bottom >= page.area.bottom-popup.h*.055) page.reachesBottom=true;
+        }
+        page.nodes = QuizHintText.body(popup.h,page.area.top,background,labels,true);
+        page.ocr = QuizHintText.body(popup.h,page.area.top,background,labels,false);
+        try {
+            for (Vision.Line line : vision.readRedLines(popup.image,page.area)) page.red.add(line.text);
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException unavailable) {
+            log("红字识别未完成，使用提示正文匹配");
+        }
+        return page;
     }
     private List<String> hint(Vision.Frame f,int original,String stem,QuizDocument document,boolean multiple)throws Exception{
         String originalSurface=quizSignature(f);List<PointsEntryLocator.Label> background=Vision.labels(f);Vision.Frame popup=f;Vision.Line heading=null;
@@ -717,18 +755,28 @@ final class TaskEngine extends Thread {
             }
         }
         if(heading==null)throw new Exception("两次点击后未看到提示弹窗");
-        QuizHintText.Result recognized=recognizeHint(popup,heading,background,stem,document,multiple);
-        // The sheet can open before its text finishes rendering. Retry fresh frames.
-        for(int retry=0;recognized.answers.isEmpty()&&retry<2;retry++){
-            waitMs(800);Vision.Frame fresh=frame("hint-text-ready");Vision.Line freshHeading=hintHeading(fresh);
-            if(freshHeading==null)throw new Exception("识别答案期间提示弹窗已关闭");
-            popup=fresh;heading=freshHeading;recognized=recognizeHint(popup,heading,background,stem,document,multiple);
+        HintPage page=readHintPage(popup,heading,background);
+        QuizHintText.Result recognized=page.resolve(stem,document,multiple);
+        for(int retry=0;recognized.answers.isEmpty()&&!page.reachesBottom&&retry<2;retry++){
+            waitMs(800);popup=frame("hint-text-ready");heading=hintHeading(popup);
+            if(heading==null)throw new Exception("识别答案期间提示弹窗已关闭");
+            page=readHintPage(popup,heading,background);
+            recognized=page.resolve(stem,document,multiple);
+        }
+        if(page.reachesBottom && page.area.height() > popup.h*.10 && (recognized.answers.isEmpty() || multiple || document==null)){
+            Rect area=page.area;
+            double x=(double)area.centerX()/popup.w;
+            swipe(popup,x,(area.bottom-area.height()*.10)/popup.h,x,(area.top+area.height()*.20)/popup.h,480);
+            popup=frame("quiz-hint-scrolled");heading=hintHeading(popup);
+            if(heading==null)throw new QuizPageFailure("滚动后未能确认提示弹窗");
+            page.append(readHintPage(popup,heading,background));
+            recognized=page.resolve(stem,document,multiple);
         }
         List<String> answers=recognized.answers;
-        log("识别方式："+recognized.method);
+        log("提示正文 "+recognized.characters+" 字，识别方式："+recognized.method);
         if(answers.isEmpty()){
             diagnose(popup,"提示答案未确认");
-            log("无法确定答案，关闭提示后按设置选择 A，继续本组答题");
+            log("提示内容不足，关闭弹窗后重新核验积分");
         }
         log("提示答案："+(answers.isEmpty()?"无":String.join(" / ",answers)));
         Vision.Line close=null;for(Vision.Line l:popup.all())if(l.x()>popup.w*.80 && Math.abs(l.y()-heading.y())<popup.h*.05
@@ -764,19 +812,20 @@ final class TaskEngine extends Thread {
         String answer=joined.toString();
         if(choice){
             List<String> chosen=document.choose(hints,kind.equals("多选题"));
-            if(kind.equals("单选题")?chosen.size()!=1:chosen.size()<2){log("提示与选项无法可靠匹配，将选择 A");return false;}
+            if(kind.equals("单选题")?chosen.size()!=1:chosen.size()<2){log("提示与选项无法可靠匹配");return false;}
             log("本题待选："+String.join("、",chosen));selectOptions(f,number,document,chosen);
         }else if(kind.equals("点选填空题")){
             f=quizTop(f,number);
-            List<Vision.Line> chips=new ArrayList<>();for(Vision.Line l:f.all()){
-                String value=Vision.norm(l.text);if(l.y()>f.h*.32&&l.y()<f.h*.66&&value.length()>=1&&value.length()<=8&&answer.contains(value))chips.add(l);
-            }
+            List<Vision.Line> chips=wordTiles(f,stemText,answer);
             List<Vision.Line> sequence=new ArrayList<>();if(!matchChips(answer,chips,new boolean[chips.size()],sequence)){
                 log("点选填空词块无法与提示完整匹配");return false;
             }
             for(Vision.Line chip:sequence){
                 Vision.Frame fresh=frame("fill-chip");checkQuestion(fresh,number);Vision.Line target=null;
-                for(Vision.Line l:fresh.all())if(Vision.norm(l.text).equals(Vision.norm(chip.text))&&l.y()>fresh.h*.30&&l.y()<fresh.h*.85){target=l;break;}
+                for(Vision.Line l:wordTiles(fresh,stemText,answer)){
+                    if(!Vision.norm(l.text).equals(Vision.norm(chip.text)))continue;
+                    if(target==null||Math.hypot(l.x()-chip.x(),l.y()-chip.y())<Math.hypot(target.x()-chip.x(),target.y()-chip.y()))target=l;
+                }
                 if(target==null)throw new QuizPageFailure("点选填空词块位置变化，未定位剩余词块");tap(target);
             }
         }else{
@@ -784,6 +833,20 @@ final class TaskEngine extends Thread {
             fillInputs(f,hints);
         }
         submit(number);return true;
+    }
+    private List<Vision.Line> wordTiles(Vision.Frame f,String stem,String answer) {
+        List<Vision.Line> tiles=new ArrayList<>();
+        int bottom=QuizHintText.stemBottom(f.h,stem,Vision.labels(f));
+        if(bottom<0)return tiles;
+        for(Vision.Line line:f.all()){
+            if(line.box.top<bottom || line.box.bottom>f.h*.90 || QuizDocument.chrome(line.text) || QuizDocument.footer(line.text))continue;
+            String value=Vision.norm(line.text);
+            if(value.isEmpty() || value.length()>8 || !answer.contains(value))continue;
+            boolean duplicate=false;
+            for(Vision.Line previous:tiles)if(Vision.norm(previous.text).equals(value) && Rect.intersects(previous.box,line.box)){duplicate=true;break;}
+            if(!duplicate)tiles.add(line);
+        }
+        return tiles;
     }
     private boolean matchChips(String remaining,List<Vision.Line> chips,boolean[] used,List<Vision.Line> selected){
         if(remaining.isEmpty())return true;
@@ -835,36 +898,6 @@ final class TaskEngine extends Thread {
         }
         throw new Exception("提交后题号未推进");
     }
-    private boolean fallbackAnswer(Vision.Frame f,int number,JSONObject out)throws Exception{
-        f=quizTop(f,number);QuizDocument.Scan scan=new QuizDocument.Scan();
-        while(true){
-            checkQuestion(f,number);
-            PointsEntryLocator.Label a=QuizControls.optionA(f.w,f.h,Vision.labels(f));
-            if(a!=null){
-                log("无法判断答案，按设置选择 A（不代表正确答案）");tap(a.x(),a.y());
-                out.put("default_a",out.optInt("default_a")+1);
-                quizTop(frame("fallback-a-selected"),number);submit(number);return true;
-            }
-            List<AccessibilityNodeInfo> fields=service.inputFields((int)(f.h*.18),(int)(f.h*.92));
-            if(!fields.isEmpty()){
-                boolean written=true;
-                for(AccessibilityNodeInfo field:fields){
-                    checkpoint();if(!service.targetForeground())throw new ForegroundLost();
-                    if(!service.setInput(field,"学习")){written=false;break;}
-                    waitMs(300);field.refresh();
-                    if(field.getText()==null||!"学习".contentEquals(field.getText())){written=false;break;}
-                }
-                if(written){
-                    log("无法匹配填空答案，按设置输入占位答案：学习");
-                    out.put("placeholder_answers",out.optInt("placeholder_answers")+1);
-                    quizTop(frame("fallback-input"),number);submit(number);return true;
-                }
-                log("已找到输入框，但未能写入并核实占位答案");return false;
-            }
-            if(scan.observe(quizSignature(f))||scan.exhausted())return false;
-            swipe(f,.50,.80,.50,.42,480);f=frame("fallback-find-answer-control");
-        }
-    }
     private Vision.Frame checkQuizPoints(JSONObject out)throws Exception{
         returnPoints();Row row=seekRow("每日答题");
         for(int retry=0;retry<2&&(row.earned==null||row.earned<5);retry++){waitMs(1500);row=seekRow("每日答题");}
@@ -886,13 +919,12 @@ final class TaskEngine extends Thread {
             }
             f=readyQuestion(f);int number=questionNumber(f);boolean answered;
             try{answered=answerQuestion(f);}catch(QuizAnswerUnavailable unknown){
-                log("本题无法可靠判断："+unknown.getMessage()+"；尝试选择 A 或填写占位答案");answered=false;
+                log("本题无法可靠判断："+unknown.getMessage()+"");answered=false;
             }
-            if(!answered)answered=fallbackAnswer(frame("quiz-fallback"),number,out);
             if(!answered){
-                if(out.optInt("refreshes")>=5)throw new Exception("既无可定位的 A 选项，也无法输入；已达到 5 次无法作答刷新上限");
+                if(out.optInt("refreshes")>=5)throw new Exception("提示无法确定答案，已达到 5 次刷新上限");
                 out.put("refreshes",out.optInt("refreshes")+1);
-                log("本题没有可操作的 A 或输入框，仅此情况退出重进（"+out.optInt("refreshes")+"/5）");
+                log("本题未提交，返回积分中心后重新进入（"+out.optInt("refreshes")+"/5）");
                 f=checkQuizPoints(out);
             }else{
                 out.put("submitted",out.optInt("submitted")+1);f=frame("next-question");

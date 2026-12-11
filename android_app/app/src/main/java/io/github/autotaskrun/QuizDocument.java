@@ -104,7 +104,7 @@ final class QuizDocument {
     static String merge(String old,String fresh){
         if(old.isEmpty())return fresh;if(fresh.isEmpty()||old.contains(fresh))return old;
         if(fresh.contains(old))return fresh;
-        for(int n=Math.min(old.length(),fresh.length());n>=3;n--)if(old.endsWith(fresh.substring(0,n)))return old+fresh.substring(n);
+        for(int n=Math.min(old.length(),fresh.length());n>=2;n--)if(old.endsWith(fresh.substring(0,n)))return old+fresh.substring(n);
         return null; // A missing overlap is not evidence that two unrelated fragments belong together.
     }
     void add(int w,int h,List<Label> labels){
@@ -145,13 +145,108 @@ final class QuizDocument {
         }
         return "";
     }
-    List<String> choose(List<String> hints,boolean multiple){
-        List<String> chosen=new ArrayList<>();if(!complete())return chosen;
-        StringBuilder all=new StringBuilder();for(String hint:hints)all.append(clean(hint));String answer=all.toString();
-        boolean letters=answer.matches("[a-h]{1,8}");
-        for(Map.Entry<String,String> item:options.entrySet())if(letters?answer.contains(item.getKey().toLowerCase(java.util.Locale.ROOT)):answer.contains(item.getValue()))chosen.add(item.getKey());
-        if(multiple?chosen.size()<2:chosen.size()!=1)chosen.clear();
+    // With substring=true the surrounding text is free. Each mismatch, insertion or deletion costs one.
+    static int editDistance(String pattern, String text, boolean substring) {
+        int[] row = new int[pattern.length() + 1];
+        for (int j = 0; j < row.length; j++) row[j] = j;
+        int best = pattern.length();
+        for (int i = 0; i < text.length(); i++) {
+            int previous = row[0];
+            row[0] = substring ? 0 : i + 1;
+            for (int j = 1; j < row.length; j++) {
+                int diagonal = previous;
+                previous = row[j];
+                row[j] = Math.min(diagonal + (text.charAt(i) == pattern.charAt(j - 1) ? 0 : 1),
+                        1 + Math.min(previous, row[j - 1]));
+            }
+            best = Math.min(best, row[pattern.length()]);
+        }
+        return substring ? best : row[pattern.length()];
+    }
+
+    List<String> choose(List<String> hints, boolean multiple) {
+        StringBuilder letters = new StringBuilder();
+        for (String hint : hints) letters.append(clean(hint));
+        if (!letters.toString().matches("[a-h]{1,8}")) {
+            List<String> result = chooseText(hints, multiple, false);
+            if (!result.isEmpty() || !complete()) return result;
+            // Older callers also supply whole hint sentences. Keep short options token-bound.
+            for (Map.Entry<String,String> item : options.entrySet()) {
+                String option = item.getValue();
+                if (option.length() <= 2) continue;
+                for (String hint : hints) {
+                    if (editDistance(option,clean(hint),true) <= editLimit(option,false)) {
+                        result.add(item.getKey());
+                        break;
+                    }
+                }
+            }
+            if (multiple ? result.size()<2 : result.size()!=1) result.clear();
+            return result;
+        }
+        List<String> result = new ArrayList<>();
+        for (char c : letters.toString().toUpperCase(java.util.Locale.ROOT).toCharArray()) {
+            String key = String.valueOf(c);
+            if (!options.containsKey(key) || result.contains(key)) return new ArrayList<>();
+            result.add(key);
+        }
+        return complete() && (multiple ? result.size() >= 2 : result.size() == 1) ? result : new ArrayList<>();
+    }
+
+    List<String> chooseText(List<String> fragments, boolean multiple, boolean highlighted) {
+        List<String> chosen = new ArrayList<>();
+        if (!complete()) return chosen;
+        List<String> pieces = new ArrayList<>();
+        for (String fragment : fragments) {
+            String whole = clean(fragment);
+            // An option can contain commas or spaces of its own.
+            if (matchOption(whole, highlighted) != null) pieces.add(whole);
+            else for (String part : fragment.split("[、，,；;\\s]+")) {
+                String value = clean(part);
+                if (!value.isEmpty()) pieces.add(value);
+            }
+        }
+        for (int i = 0; i < pieces.size();) {
+            String text = pieces.get(i++);
+            String key = matchOption(text, highlighted);
+            // A long highlighted option can wrap across several OCR lines.
+            while (key == null && i < pieces.size() && possiblePrefix(text, highlighted)) {
+                text += pieces.get(i++);
+                key = matchOption(text, highlighted);
+            }
+            if (key == null) return new ArrayList<>();
+            if (!chosen.contains(key)) chosen.add(key);
+        }
+        if (multiple ? chosen.size() < 2 : chosen.size() != 1) chosen.clear();
         return chosen;
+    }
+
+    private boolean possiblePrefix(String text, boolean highlighted) {
+        for (String option : options.values()) {
+            if (option.length() > text.length() && editDistance(option.substring(0,text.length()),text,false)
+                    <= editLimit(option, highlighted)) return true;
+        }
+        return false;
+    }
+
+    private static int editLimit(String option, boolean highlighted) {
+        if (option.length() < 4) return 0;
+        return highlighted && option.length() >= 8 ? 2 : 1;
+    }
+
+    private String matchOption(String text, boolean highlighted) {
+        int best = Integer.MAX_VALUE;
+        String key = null;
+        for (Map.Entry<String,String> item : options.entrySet()) {
+            String option = item.getValue();
+            int limit = editLimit(option, highlighted);
+            if (Math.abs(text.length() - option.length()) > limit) continue;
+            int distance = editDistance(option, text, false);
+            if (distance > limit) continue;
+            if (distance < best) { best = distance; key = item.getKey(); }
+            else if (distance == best) key = null;
+        }
+        return key;
     }
     static final class Selection {
         private final Map<String,String> expected;

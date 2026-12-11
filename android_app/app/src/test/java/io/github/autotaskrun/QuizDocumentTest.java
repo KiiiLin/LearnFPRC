@@ -97,4 +97,9 @@ public class QuizDocumentTest {
         QuizDocument d=new QuizDocument();add(d,l("A. 第一项",350),l("B. 第二项",600),hint());d.atBottom();
         new QuizDocument.Selection(d,Arrays.asList("A")).next(1000,1000,Arrays.asList(l("A. 不同内容",350)));
     }
+    @Test public void twoCharacterOverlapAndOneEditChoice(){
+        assertEquals("公共文化服务体系", QuizDocument.merge("公共文化","文化服务体系"));
+        QuizDocument d=new QuizDocument();add(d,l("A. 公共文化",350),l("B. 工业发展",500),hint());d.atBottom();
+        assertEquals(Arrays.asList("A"),d.choose(Arrays.asList("公共文华"),false));
+    }
 }
