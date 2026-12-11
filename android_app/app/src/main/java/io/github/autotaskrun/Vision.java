@@ -66,17 +66,53 @@ final class Vision {
         return read(bitmap,15000);
     }
     List<Line> read(Bitmap bitmap,long timeoutMs) throws Exception {
+        return read(bitmap,timeoutMs,false);
+    }
+    private List<Line> read(Bitmap bitmap,long timeoutMs,boolean highlights) throws Exception {
         if(timeoutMs<=0)throw new java.util.concurrent.TimeoutException("OCR 超过页面等待时限");
         Text recognized = Tasks.await(recognizer.process(InputImage.fromBitmap(bitmap, 0)), timeoutMs, TimeUnit.MILLISECONDS);
         List<Line> lines = new ArrayList<>();
         for (Text.TextBlock block : recognized.getTextBlocks()) {
             for (Text.Line line : block.getLines()) {
+                if (highlights && splitHighlightLine(line, lines)) continue;
                 Rect box = line.getBoundingBox();
                 if (box != null && !line.getText().trim().isEmpty()) lines.add(new Line(line.getText(), box));
             }
         }
         lines.sort(Comparator.comparingInt((Line l)->l.box.top).thenComparingInt(l->l.box.left));
+        if (highlights) {
+            // Boxes on one baseline can have slightly different tops.
+            for (int start=0;start<lines.size();) {
+                Line first=lines.get(start);
+                int end=start+1;
+                while(end<lines.size() && Math.abs(lines.get(end).y()-first.y())<first.box.height()*.5)end++;
+                lines.subList(start,end).sort(Comparator.comparingInt(l->l.box.left));
+                start=end;
+            }
+        }
         return lines;
+    }
+
+    private static boolean splitHighlightLine(Text.Line line,List<Line> output) {
+        List<Line> parts = new ArrayList<>();
+        Rect bounds = null;
+        StringBuilder run = new StringBuilder();
+        for (Text.Element element : line.getElements()) {
+            Rect box = element.getBoundingBox();
+            if (box == null) return false;
+            if (bounds != null && box.left - bounds.right > Math.max(box.height(),bounds.height())*.65) {
+                parts.add(new Line(run.toString(),bounds));
+                bounds = null;
+                run.setLength(0);
+            }
+            if (bounds == null) bounds = new Rect(box);
+            else bounds.union(box);
+            run.append(element.getText());
+        }
+        if (parts.isEmpty()) return false;
+        output.addAll(parts);
+        output.add(new Line(run.toString(),bounds));
+        return true;
     }
     void close() { recognizer.close(); }
 
@@ -88,10 +124,68 @@ final class Vision {
     }
     void enhance(Frame f,double x1,double y1,double x2,double y2)throws Exception{
         int left=(int)(f.w*x1),top=(int)(f.h*y1),right=(int)(f.w*x2),bottom=(int)(f.h*y2);
+        enhance(f,new Rect(left,top,right,bottom));
+    }
+    void enhance(Frame f,Rect region)throws Exception{
+        int left=region.left,top=region.top,right=region.right,bottom=region.bottom;
         Bitmap crop=Bitmap.createBitmap(f.image,left,top,right-left,bottom-top);
         Bitmap enlarged=Bitmap.createScaledBitmap(crop,crop.getWidth()*2,crop.getHeight()*2,true);
         try{for(Line l:read(enlarged))f.lines.add(new Line(l.text,new Rect(left+l.box.left/2,top+l.box.top/2,left+l.box.right/2,top+l.box.bottom/2)));}
         finally{enlarged.recycle();crop.recycle();}
+    }
+
+    List<Line> readRedLines(Bitmap image, Rect popupRegion) throws Exception {
+        Rect area = new Rect(popupRegion);
+        List<Line> lines = new ArrayList<>();
+        if (!area.intersect(0, 0, image.getWidth(), image.getHeight())) return lines;
+        int w = area.width(), h = area.height();
+        Bitmap mask = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        int[] row = new int[w];
+        boolean hasInk = false;
+        try {
+            for (int y = 0; y < h; y++) {
+                image.getPixels(row, 0, w, area.left, area.top + y, w, 1);
+                for (int x = 0; x < w; x++) {
+                    int c = row[x], r = Color.red(c);
+                    boolean red = r > 155 && r - Color.green(c) > 45 && r - Color.blue(c) > 45;
+                    row[x] = red ? Color.BLACK : Color.WHITE;
+                    hasInk |= red;
+                }
+                mask.setPixels(row, 0, w, 0, y, w, 1);
+            }
+            if (!hasInk) return lines;
+            Bitmap enlarged = Bitmap.createScaledBitmap(mask, w * 2, h * 2, true);
+            try {
+                for (Line l : read(enlarged,15000,true))
+                    lines.add(new Line(l.text, new Rect(area.left + l.box.left / 2, area.top + l.box.top / 2,
+                            area.left + l.box.right / 2, area.top + l.box.bottom / 2)));
+            } finally { enlarged.recycle(); }
+        } finally { mask.recycle(); }
+        return lines;
+    }
+
+    // The sheet may float above the bottom of the screen. Follow its background from the heading
+    // into the body so red controls on the dimmed question never become answer fragments.
+    static Rect hintRegion(Frame f, Line heading) {
+        int top = Math.min(f.h - 1, heading.box.bottom + 1);
+        int center = f.w / 2, color = f.image.getPixel(center, top);
+        int left = center, right = center;
+        while (left > 0 && similarColor(f.image.getPixel(left - 1, top), color)) left--;
+        while (right < f.w - 1 && similarColor(f.image.getPixel(right + 1, top), color)) right++;
+        if (right - left < f.w / 2) { left = f.w / 50; right = f.w - 1 - left; }
+        int bottom = Math.max(top + 1, (int)(f.h * .97));
+        for (int y = top + 4; y < bottom; y += 4) {
+            int hits = 0;
+            for (int i = 1; i <= 7; i++)
+                if (similarColor(f.image.getPixel(left + (right-left)*i/8, y), color)) hits++;
+            if (hits == 0 && !similarColor(f.image.getPixel(left + (right-left)/50,y),color)
+                    && !similarColor(f.image.getPixel(right - (right-left)/50,y),color)) { bottom=y; break; }
+        }
+        return new Rect(left, top, right + 1, bottom);
+    }
+    private static boolean similarColor(int a,int b) {
+        return Math.abs(Color.red(a)-Color.red(b))<28 && Math.abs(Color.green(a)-Color.green(b))<28
+                && Math.abs(Color.blue(a)-Color.blue(b))<28;
     }
 
     PointsEntryLocator.Label pointsEntry(Frame f) throws Exception {
